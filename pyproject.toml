@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vds-mapcheck"
+version = "0.1.0"
+description = "Find out-of-extent source selections in local HDF5 virtual datasets"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["h5py>=3.14,<4"]
+[project.scripts]
+vds-mapcheck = "vds_mapcheck:main"
+[tool.setuptools.packages.find]
+where = ["src"]
