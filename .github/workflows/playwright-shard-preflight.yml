@@ -1,0 +1,135 @@
+name: Playwright shard preflight lab
+on:
+  push:
+    branches: [lab/playwright-shard-preflight]
+    paths: [.github/workflows/playwright-shard-preflight.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  shard1:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ steps.seal.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+        working-directory: tests/demo
+      - run: npx --no-install playwright test --shard=1/2 --reporter=blob
+        working-directory: tests/demo
+      - id: seal
+        if: ${{ !cancelled() }}
+        run: |
+          python3 preflight.py seal --slot s1 --input tests/demo/blob-report --out shard-handoff
+          printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: upload
+        if: ${{ !cancelled() && steps.seal.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pw-${{ github.run_id }}-s1-a${{ github.run_attempt }}
+          path: shard-handoff/
+          retention-days: 1
+          if-no-files-found: error
+
+  shard2:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ steps.seal.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+        working-directory: tests/demo
+      - run: npx --no-install playwright test --shard=2/2 --reporter=blob
+        working-directory: tests/demo
+        env:
+          PREFLIGHT_DEMO_FAIL: ${{ github.run_attempt == '1' }}
+      - id: seal
+        if: ${{ !cancelled() }}
+        run: |
+          python3 preflight.py seal --slot s2 --input tests/demo/blob-report --out shard-handoff
+          printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: upload
+        if: ${{ !cancelled() && steps.seal.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pw-${{ github.run_id }}-s2-a${{ github.run_attempt }}
+          path: shard-handoff/
+          retention-days: 1
+          if-no-files-found: error
+
+  merge:
+    needs: [shard1, shard2]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bind every expected slot to its producer outputs
+        env:
+          S1_ID: ${{ needs.shard1.outputs.artifact_id }}
+          S2_ID: ${{ needs.shard2.outputs.artifact_id }}
+          S1_ATTEMPT: ${{ needs.shard1.outputs.attempt }}
+          S2_ATTEMPT: ${{ needs.shard2.outputs.attempt }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from preflight import context, plan_entries
+          plan = [
+              {"slot": "s1", "artifact_id": os.environ["S1_ID"],
+               "attempt": os.environ["S1_ATTEMPT"], "shard": {"current": 1, "total": 2}},
+              {"slot": "s2", "artifact_id": os.environ["S2_ID"],
+               "attempt": os.environ["S2_ATTEMPT"], "shard": {"current": 2, "total": 2}},
+          ]
+          plan_entries(plan, context(os.environ)[1])
+          with open("plan.json", "w", encoding="utf-8") as file:
+              json.dump(plan, file)
+          print("Selected shard/producer attempts:", {p["slot"]: p["attempt"] for p in plan})
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.shard1.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: downloaded/s1
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.shard2.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: downloaded/s2
+          merge-multiple: true
+          digest-mismatch: error
+      - run: python3 preflight.py prepare --plan plan.json --downloads downloaded --out verified
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+        working-directory: tests/demo
+      - run: npx --no-install playwright merge-reports --reporter=html ../../verified
+        working-directory: tests/demo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-html-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: tests/demo/playwright-report/
+          retention-days: 1
+          if-no-files-found: error
