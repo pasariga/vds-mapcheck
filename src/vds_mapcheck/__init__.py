@@ -105,7 +105,7 @@ class Grid:
         return best
 
 
-def source_path(name, master):
+def source_path(name, master, source_root=None):
     # Inspect self-contained file bundles. Do not silently choose between possible roots.
     if name == ".":
         return master
@@ -121,7 +121,11 @@ def source_path(name, master):
     ):
         raise Unknown("source is not a portable bundle-relative path")
     path = master.parent / raw
-    if not path.is_relative_to(master.parent):
+    if not path.is_relative_to(master.parent) and not (
+        source_root is not None
+        and raw.is_absolute()
+        and path.is_relative_to(source_root)
+    ):
         raise Unknown("source is outside the master directory")
     if path.resolve() != path:
         raise Unknown("source path crosses a symlink")
@@ -155,7 +159,7 @@ def hard_dataset(f, name):
     return obj
 
 
-def inspect_mapping(m, master, vshape, point=None):
+def inspect_mapping(m, master, vshape, point=None, source_root=None):
     row = {"source_file": m.file_name, "source_dataset": m.dset_name}
     vg = Grid.read(m.vspace, vshape)
     if vg.first_outside(vshape) is not None:
@@ -174,7 +178,7 @@ def inspect_mapping(m, master, vshape, point=None):
         return found
 
     try:
-        path = source_path(m.file_name, master)
+        path = source_path(m.file_name, master, source_root)
         if "%" in m.dset_name:
             raise Unknown("formatted dataset name")
         with h5py.File(path, "r") as f:
@@ -250,10 +254,14 @@ def overlap_note(grids):
     return None
 
 
-def inspect(file, dataset, point=None):
+def inspect(file, dataset, point=None, *, source_root=None):
     master = Path(file).absolute()
     if master != master.resolve():
         raise Unknown("master path is not canonical or crosses a symlink")
+    if source_root is not None:
+        source_root = Path(source_root).absolute()
+        if source_root.resolve() != source_root or not source_root.is_dir():
+            raise Unknown("source root must be an existing canonical directory")
     with h5py.File(master, "r") as f:
         ds = hard_dataset(f, dataset)
         if not ds.is_virtual:
@@ -272,7 +280,7 @@ def inspect(file, dataset, point=None):
                     grid = Grid.read(m.vspace, shape)
                     if grid.size:
                         grids.append((i, grid))
-                row = inspect_mapping(m, master, shape, point)
+                row = inspect_mapping(m, master, shape, point, source_root)
             except (OSError, RuntimeError, ValueError, Unknown) as exc:
                 row = {
                     "status": "unknown",
@@ -315,11 +323,16 @@ def main(argv=None):
     parser.add_argument("file")
     parser.add_argument("dataset")
     parser.add_argument("--at", help="trace one comma-separated zero-based coordinate")
+    parser.add_argument(
+        "--source-root",
+        metavar="DIR",
+        help="also allow existing absolute source paths under DIR (not a search path)",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         point = tuple(map(int, args.at.split(","))) if args.at is not None else None
-        result = inspect(args.file, args.dataset, point)
+        result = inspect(args.file, args.dataset, point, source_root=args.source_root)
     except (OSError, KeyError, RuntimeError, ValueError, Unknown) as e:
         result = {"schema": 1, "status": "unknown", "reason": str(e), "mappings": []}
     if args.json:

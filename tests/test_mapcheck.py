@@ -258,3 +258,42 @@ def test_finite_grids_against_enumeration():
         assert g.first_outside(limits) == expected
         if not may_overlap(g, other):
             assert not (set(points) & set(elements(other)))
+
+
+def test_separate_absolute_source_root(tmp_path):
+    data = tmp_path / "data"
+    other = tmp_path / "stage"
+    data.mkdir()
+    other.mkdir()
+    master = create(data, source_name=str(data / "s.h5")).rename(other / "m.h5")
+    assert cli(master)[0] == 2
+    flags = ("--source-root", str(data))
+    assert cli(master, *flags)[0] == 0
+    assert cli(master, *flags, "--at", "7")[1]["mappings"][0]["source_coordinate"] == [
+        7
+    ]
+    with h.File(master) as f:
+        assert f["v"][7] == 7
+    with h.File(data / "s.h5", "a") as f:
+        del f["d"]
+        f["d"] = np.arange(7)
+    code, info = cli(master, *flags)
+    assert code == 1 and info["mappings"][0]["virtual_coordinate"] == [7]
+    assert cli(master, "--source-root", str(other))[0] == 2
+    assert cli(master, "--source-root", str(data / "s.h5"))[0] == 2
+    alias = tmp_path / "alias"
+    alias.symlink_to(data, target_is_directory=True)
+    assert cli(master, "--source-root", str(alias))[0] == 2
+    (data / "s.h5").rename(other / "s.h5")
+    assert (
+        cli(master, *flags)[0] == 2
+    )  # missing absolute file, basename fallback uncertain
+
+
+def test_source_root_does_not_rebase_relative_names(tmp_path):
+    data = tmp_path / "data"
+    stage = tmp_path / "stage"
+    data.mkdir()
+    stage.mkdir()
+    master = create(data).rename(stage / "m.h5")
+    assert cli(master, "--source-root", str(data))[0] == 1

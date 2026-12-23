@@ -1,2 +1,4 @@
 include examples/make_demo.py
 include examples/ACCEPTANCE.md
+
+include examples/PYNBODY.md
